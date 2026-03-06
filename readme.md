@@ -1,17 +1,15 @@
-# Day 21 — Agentic AI Fundamentals
+# Day 22 — Conversational Agent & REST API
 ## 30-Day Web Development Learning Path
 
 ---
 
 ## What We Built
 
-A Personal AI Assistant with 5 tools that can understand natural language requests and execute real actions:
-
-- **Calculator** — evaluates math expressions
-- **Weather** — fetches real-time weather from OpenWeatherMap API
-- **Save Note** — saves notes to a local file
-- **Read Notes** — reads all saved notes
-- **Delete Notes** — deletes all saved notes
+A conversational REST API that:
+- Remembers conversation history across multiple messages
+- Supports multiple users with separate isolated sessions
+- Exposes the agent via HTTP endpoints any client can call
+- Manages session lifecycle (create, use, delete)
 
 ---
 
@@ -19,229 +17,274 @@ A Personal AI Assistant with 5 tools that can understand natural language reques
 
 ```
 day21-project/
-  tools/
-    calculator.js     ← math tool
-    weather.js        ← OpenWeatherMap API tool
-    notes.js          ← file system tool
-  agent.js            ← agent loop + tool router
-  index.js            ← entry point
-  notes.txt           ← where notes get saved
-  .env                ← API keys
+│
+├── tools/                    ← Tool functions (real world actions)
+│   ├── calculator.js         ← Math evaluation
+│   ├── weather.js            ← OpenWeatherMap API calls
+│   └── notes.js              ← File system read/write/delete
+│
+├── agent.js                  ← Brain of the system
+│                               - Defines tool schemas
+│                               - Runs the agent loop
+│                               - Routes tool calls to functions
+│                               - Exports runAgent(messages)
+│
+├── server.js                 ← HTTP layer
+│                               - Express REST API
+│                               - Session store
+│                               - Route handlers
+│
+├── index.js                  ← Entry point / testing
+│                               - Imports runAgent or starts server
+│
+├── notes.txt                 ← Persistent note storage
+└── .env                      ← API keys (never commit this)
 ```
+
+---
+
+## Data Flow
+
+### Single Request Flow
+```
+Client (curl / frontend / mobile)
+    │
+    │  POST /chat
+    │  { sessionId: "user1", message: "Weather in Agra?" }
+    ▼
+server.js (Express)
+    │
+    ├── Checks if session exists
+    ├── Creates session if new
+    ├── Pushes user message to session history
+    │
+    ▼
+agent.js — runAgent(messages)
+    │
+    ├── Sends messages + tools to Groq API
+    │
+    ▼
+Groq API (LLM)
+    │
+    │  Returns tool_call: weather("Agra")
+    │
+    ▼
+agent.js — tool router
+    │
+    ▼
+tools/weather.js — getWeather({ city: "Agra" })
+    │
+    ▼
+OpenWeatherMap API
+    │
+    │  Returns: { temp: 22, description: "clear sky" }
+    │
+    ▼
+agent.js
+    │
+    ├── Pushes tool result to messages
+    ├── Calls Groq API again with result
+    │
+    ▼
+Groq API (LLM)
+    │
+    │  Returns final text: "Weather in Agra is 22°C..."
+    │
+    ▼
+agent.js — returns reply string
+    │
+    ▼
+server.js
+    │
+    ├── Pushes assistant reply to session history
+    ├── Sends response to client
+    │
+    ▼
+Client receives: { reply: "Weather in Agra is 22°C..." }
+```
+
+---
+
+### Conversation Memory Flow
+```
+Turn 1:
+sessions["user1"] = [
+    { role: "system",    content: "You are a helpful assistant..." },
+    { role: "user",      content: "What is the weather in Agra?" },
+    { role: "assistant", content: "Weather in Agra is 22°C..." }
+]
+
+Turn 2:
+sessions["user1"] = [
+    { role: "system",    content: "You are a helpful assistant..." },
+    { role: "user",      content: "What is the weather in Agra?" },
+    { role: "assistant", content: "Weather in Agra is 22°C..." },
+    { role: "user",      content: "Save that as a note" },  ← new
+]
+    │
+    ▼
+Model sees full history — knows what "that" refers to
+    │
+    ▼
+Calls saveNote({ note: "Weather in Agra is 22°C, clear sky" })
+```
+
+---
+
+### Session Isolation
+```
+sessions = {
+    "user1": [ ...user1 conversation history ],
+    "user2": [ ...user2 conversation history ],  ← completely separate
+    "user3": [ ...user3 conversation history ]
+}
+```
+Each sessionId maps to its own independent conversation history.
+
+---
+
+## Purpose of Each File
+
+### `server.js` — The HTTP Gateway
+Converts your agent into a web service. Handles:
+- Receiving HTTP requests from the outside world
+- Parsing request body and parameters
+- Managing session storage
+- Sending HTTP responses back to clients
+
+### `agent.js` — The Brain
+Core logic of the AI system. Handles:
+- Defining what tools the model can use
+- Running the agent loop until model gives final answer
+- Routing tool calls to correct functions
+- Managing context window with sliding window trimming
+
+### `tools/` — The Hands
+Each file is a capability the agent can perform in the real world:
+- `calculator.js` — computation
+- `weather.js` — external API communication
+- `notes.js` — file system operations
+
+### `index.js` — The Entry Point
+Used for testing and local development. In production this is replaced by `server.js` as the entry point.
 
 ---
 
 ## Core Concepts
 
-### 1. Function Calling
-The model does not execute code. It reads your tool descriptions and decides which tool to call and with what arguments. Your code does the actual work.
+### 1. Conversation Memory
+LLMs are completely stateless — they remember nothing between API calls. Memory is simulated by sending the full conversation history with every request.
+
+```javascript
+// Every API call includes full history
+const messages = [
+    { role: "system",    content: "You are a helpful assistant" },
+    { role: "user",      content: "What is the weather in Agra?" },
+    { role: "assistant", content: "Weather in Agra is 22°C..." },
+    { role: "user",      content: "Save that as a note" }  // model knows what "that" is
+];
+```
+
+---
+
+### 2. Sliding Window — Context Management
+Sending full history forever causes problems:
+- More tokens = higher API cost
+- Slower responses
+- Eventually exceeds model's context window limit and fails
+
+Solution — keep only last N messages:
+```javascript
+const MAX_HISTORY = 10;
+
+const trimmedMessages = [
+    messages[0],                        // always keep system message
+    ...messages.slice(1).slice(-MAX_HISTORY)  // last 10 messages only
+];
+```
+
+Note: trimming only happens when sending to API. Full history is still stored in session.
+
+---
+
+### 3. Session Management
+Store conversation history per user in an in-memory object:
+
+```javascript
+const sessions = {}; // key: sessionId, value: messages array
+
+// Create session
+if (!sessions[sessionId]) {
+    sessions[sessionId] = [
+        { role: "system", content: "You are a helpful assistant." }
+    ];
+}
+
+// Add to session
+sessions[sessionId].push({ role: "user", content: message });
+
+// Delete session
+delete sessions[sessionId];
+
+// List sessions
+Object.keys(sessions);
+```
+
+**Important limitation:** In-memory sessions are lost when server restarts. Production apps use Redis or a database for persistent session storage.
+
+---
+
+### 4. Express — What It Actually Does
+
+Express is a Node.js web framework. It does three things:
+
+**A) Exposes HTTP Endpoints**
+```javascript
+app.post("/chat", handler)           // handle POST requests
+app.get("/sessions", handler)        // handle GET requests
+app.delete("/chat/:sessionId", handler) // handle DELETE requests
+```
+
+**B) Handles HTTP Protocol**
+Without Express you'd manually parse raw HTTP bytes, headers, body, and format responses. Express handles all of this — giving you clean `req` and `res` objects.
+
+**C) Middleware Pipeline**
+Code that runs on every request before hitting your route handler:
+```javascript
+app.use(express.json())     // parses JSON body → req.body
+app.use(cors())             // allows frontend to call your API
+app.use(authMiddleware())   // checks if user is logged in
+app.use(rateLimiter())      // limits requests per user
+```
+
+Each middleware runs in order. This is how production APIs handle auth, logging, and rate limiting without touching route logic.
 
 ```
-User asks something
+Incoming Request
     ↓
-Model reads tool descriptions and decides which to call
+express.json()      ← parses body
     ↓
-YOUR CODE executes the real function
+cors()              ← checks origin
     ↓
-Model receives result and forms a natural language answer
-```
-
-**The model's job:** Understand intent, decide which tool to call, form final answer.
-**Your job:** Define tools, build real functions, execute them, send results back.
-
----
-
-### 2. Tool Schema Structure
-Every tool must follow this exact structure — Groq rejects any deviation:
-
-```javascript
-{
-    type: "function",
-    function: {
-        name: "toolName",           // model uses this to call the tool
-        description: "Use this ONLY when...",  // model reads this to decide when to call
-        parameters: {
-            type: "object",         // always "object"
-            properties: {           // each parameter goes here
-                paramName: {
-                    type: "string", // data type: string, number, boolean
-                    description: "what this parameter means"
-                }
-            },
-            required: ["paramName"] // parameters model must always provide
-        }
-    }
-}
-```
-
-**Tool with no parameters:**
-```javascript
-parameters: {
-    type: "object",
-    properties: {},
-    required: []
-}
+authMiddleware()    ← checks token
+    ↓
+rateLimiter()       ← checks limits
+    ↓
+Route Handler       ← your actual logic
+    ↓
+Response sent
 ```
 
 ---
 
-### 3. Tool Descriptions Matter
-The model reads descriptions to decide when and whether to call a tool. Vague descriptions cause unexpected behavior.
+### 5. HTTP Status Codes
 
-```javascript
-// Bad — too vague, model calls it randomly
-description: "Evaluate a mathematical expression"
-
-// Good — specific about when to use it
-description: "Use this ONLY when the user explicitly asks to calculate or solve a math expression. Do not use this for any other purpose."
-```
-
----
-
-### 4. The Agent Loop
-Instead of one request/response, the agent loops until the model gives a plain text answer.
-
-```javascript
-let response = await groq.chat.completions.create({ model, tools, messages });
-let message = response.choices[0].message;
-
-let iterations = 0;
-const MAX_ITERATIONS = 10; // circuit breaker
-
-while (message.tool_calls && message.tool_calls.length > 0) {
-    iterations++;
-    if (iterations > MAX_ITERATIONS) break; // hard stop
-
-    messages.push(message); // push assistant message first
-
-    for (const toolCall of message.tool_calls) {
-        // execute tool and push result
-    }
-
-    // get next response
-    response = await groq.chat.completions.create({ model, tools, messages, tool_choice: "auto" });
-    message = response.choices[0].message;
-}
-
-return message.content; // final plain text answer
-```
-
----
-
-### 5. Message Roles
-Every message in the conversation has a role that tells the model who sent it:
-
-| Role | When to use |
-|------|-------------|
-| `system` | Model behavior instructions — always first message |
-| `user` | The human's message |
-| `assistant` | Model's response — text or tool call |
-| `tool` | Your function's result sent back to model |
-
----
-
-### 6. Handling Tool Calls
-When the model responds with `tool_calls`, extract the function name and arguments:
-
-```javascript
-const toolName = toolCall.function.name;               // e.g. "weather"
-const toolArgs = JSON.parse(toolCall.function.arguments); // always JSON.parse — it's a string
-```
-
-Send the result back with the matching `tool_call_id`:
-```javascript
-messages.push({
-    role: "tool",
-    tool_call_id: toolCall.id,  // must match original tool call
-    content: String(toolResult) // always send as string
-});
-```
-
----
-
-### 7. Tool Router
-Maps the model's requested function name to your actual function:
-
-```javascript
-const toolFunctions = {
-    calculator: calculator,
-    weather: getWeather,
-    saveNote: saveNote,
-    readNotes: readNotes,
-    deleteNotes: deleteNotes
-}
-
-// Usage inside loop
-const toolFunction = toolFunctions[toolName];
-
-if (!toolFunction) {
-    // Safety net for unknown tools
-    result = `Tool "${toolName}" is not available.`;
-} else {
-    result = await toolFunction(toolArgs);
-}
-```
-
----
-
-### 8. Handling Multiple Tool Calls
-The model can request multiple tools in a single response. Always loop through all of them:
-
-```javascript
-// Wrong — only handles first tool call
-const toolCall = message.tool_calls[0];
-
-// Correct — handles all tool calls
-for (const toolCall of message.tool_calls) {
-    // process each tool call
-}
-```
-
-Note: `messages.push(message)` goes outside the for loop — push the assistant message only once.
-
----
-
-### 9. API Key Authentication
-Two common patterns for passing API keys:
-
-**Query Parameter (OpenWeatherMap style):**
-```javascript
-const url = `https://api.example.com/data?apikey=${process.env.API_KEY}`;
-```
-
-**Request Header (most modern APIs):**
-```javascript
-const response = await fetch(url, {
-    headers: {
-        "Authorization": `Bearer ${process.env.API_KEY}`
-        // or
-        "X-API-Key": process.env.API_KEY
-    }
-});
-```
-
-Always store keys in `.env`, never hardcode them.
-
----
-
-### 10. Circuit Breaker Pattern
-Always add a max iterations guard — models can misbehave and loop forever:
-
-```javascript
-let iterations = 0;
-const MAX_ITERATIONS = 10;
-
-while (message.tool_calls) {
-    iterations++;
-    if (iterations > MAX_ITERATIONS) {
-        console.log("Max iterations reached, stopping.");
-        break;
-    }
-    // rest of loop
-}
-```
-
-`tool_choice: "auto"` hints the model to stop calling tools — but it is not guaranteed. The circuit breaker is your hard stop that always works regardless of model behavior.
+| Code | Meaning | When to use |
+|------|---------|-------------|
+| `200` | OK | Request succeeded |
+| `400` | Bad Request | Client sent incomplete or invalid data |
+| `404` | Not Found | Requested resource doesn't exist |
+| `500` | Internal Server Error | Something broke on your end |
 
 ---
 
@@ -249,44 +292,113 @@ while (message.tool_calls) {
 
 | Syntax | What it does |
 |--------|-------------|
-| `message.tool_calls` | Array of tool calls model wants to make — undefined if model answered directly |
-| `toolCall.function.name` | Name of the tool model wants to call |
-| `toolCall.function.arguments` | Model's arguments as a JSON string — always JSON.parse() it |
-| `toolCall.id` | Unique ID linking tool call to its result |
-| `role: "tool"` | Special message role for tool results |
-| `tool_call_id` | Links your result back to the model's original tool call |
-| `tool_choice: "auto"` | Hints model to stop calling tools when it has enough data |
-| `role: "system"` | Sets model behavior for entire conversation |
-| `fs.appendFileSync()` | Writes to file without deleting existing content |
-| `fs.readFileSync()` | Reads entire file as string |
-| `fs.existsSync()` | Checks if file exists before reading/writing |
-| `fs.writeFileSync("f", "")` | Overwrites file with empty string to clear it |
-| `export async function` | Makes an async function importable by other files |
-| `break` | Exits a loop immediately |
-| `continue` | Skips current iteration, moves to next |
-| `response.ok` | True if HTTP status is 200-299, false otherwise |
-| `await response.json()` | Parses API response body into JS object |
+| `express()` | Creates an Express application instance |
+| `app.use(middleware)` | Runs middleware on every incoming request |
+| `app.post("/path", fn)` | Defines a POST route handler |
+| `app.get("/path", fn)` | Defines a GET route handler |
+| `app.delete("/path/:id", fn)` | Defines a DELETE route with URL parameter |
+| `req.body` | Parsed JSON from request body |
+| `req.params.id` | URL parameter from route path |
+| `res.status(200).json({})` | Sends JSON response with HTTP status code |
+| `app.listen(3000, fn)` | Starts server on specified port |
+| `Object.keys(obj)` | Returns array of all keys in an object |
+| `Object.keys(obj).map(fn)` | Transforms all keys into a new array |
+| `delete obj[key]` | Removes a key-value pair from an object |
+| `messages.slice(1).slice(-N)` | Skips first item then keeps last N items |
 
 ---
 
-## Common Mistakes & Fixes
+## API Endpoints
 
-| Mistake | Fix |
-|---------|-----|
-| `[object Promise]` as tool result | Add `await` before async function call |
-| `required` names don't match `properties` | They must be identical strings |
-| Local function name conflicts with import | Rename one of them |
-| Forgetting `.js` in import path | Always include `.js` with ES modules |
-| `input` instead of `messages` | Groq expects `messages` key |
-| Not pushing `message` before tool result | Assistant message must come before tool result in history |
-| Missing `tool_call_id` | Copy exact `id` from `toolCall.id` |
-| Only handling `tool_calls[0]` | Use `for...of` to handle all tool calls |
+| Method | Path | Body | Description |
+|--------|------|------|-------------|
+| `POST` | `/chat` | `{ sessionId, message }` | Send message to agent |
+| `GET` | `/sessions` | — | List all active sessions |
+| `DELETE` | `/chat/:sessionId` | — | Clear a specific session |
 
 ---
 
-## Key Insight
+## Testing with curl
 
-The model is the **brain** — it understands language and decides what to do.
-Your functions are the **hands** — they actually do things in the real world.
+```bash
+# Send a message
+curl -X POST http://localhost:3000/chat \
+  -H "Content-Type: application/json" \
+  -d '{"sessionId": "user1", "message": "What is the weather in Agra?"}'
 
-The model becomes as powerful as the tools you give it.
+# Follow up in same session
+curl -X POST http://localhost:3000/chat \
+  -H "Content-Type: application/json" \
+  -d '{"sessionId": "user1", "message": "Save that as a note"}'
+
+# List active sessions
+curl http://localhost:3000/sessions
+
+# Clear a session
+curl -X DELETE http://localhost:3000/chat/user1
+```
+
+---
+
+## ⚠️ Known Limitations
+
+### 1. Model Reliability on Groq Free Tier
+Groq's free tier uses shared infrastructure — models can behave unpredictably:
+- Models sometimes return raw tool call syntax instead of executing tools
+- Models can loop unexpectedly without giving a final answer
+- No SLA or uptime guarantee
+
+**For learning:** Use `llama-3.3-70b-versatile` with `tool_choice: "auto"` for best results.
+
+**For production SaaS:** Switch to Anthropic or OpenAI paid tier. Implement model fallback pattern as safety net. Code change is minimal — only client initialization and model name changes.
+
+### 2. In-Memory Sessions
+Sessions are stored in a JavaScript object — they are lost on server restart. For production use Redis or a database.
+
+### 3. No Authentication
+Anyone who knows your server URL can create sessions and use your API. Authentication middleware needs to be added before going to production.
+
+---
+
+## Architecture Overview
+
+```
+                    ┌─────────────────┐
+                    │   Client        │
+                    │ (curl/frontend) │
+                    └────────┬────────┘
+                             │ HTTP
+                             ▼
+                    ┌─────────────────┐
+                    │   server.js     │
+                    │   (Express)     │
+                    │                 │
+                    │ • Routes        │
+                    │ • Sessions      │
+                    │ • Middleware    │
+                    └────────┬────────┘
+                             │
+                             ▼
+                    ┌─────────────────┐
+                    │   agent.js      │
+                    │   (Agent Loop)  │
+                    │                 │
+                    │ • Tool schemas  │
+                    │ • Tool router   │
+                    │ • Sliding window│
+                    └────────┬────────┘
+                             │
+              ┌──────────────┼──────────────┐
+              ▼              ▼              ▼
+    ┌──────────────┐ ┌──────────────┐ ┌──────────────┐
+    │calculator.js │ │ weather.js   │ │  notes.js    │
+    │              │ │              │ │              │
+    │ eval(expr)   │ │ fetch API    │ │ fs read/write│
+    └──────────────┘ └──────┬───────┘ └──────────────┘
+                            │
+                            ▼
+                   ┌─────────────────┐
+                   │ OpenWeatherMap  │
+                   │     API         │
+                   └─────────────────┘
+```
