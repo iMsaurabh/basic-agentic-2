@@ -6,7 +6,7 @@ import { saveNote, readNotes, deleteNotes } from './tools/notes.js';
 
 //initialize Groq client
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
-const model = "llama-3.1-8b-instant";
+const model = "llama-3.3-70b-versatile";
 
 //Step1: Define tools
 const tools = [
@@ -97,12 +97,24 @@ const toolFunctions = {
 }
 
 // At the bottom of agent.js, replace your console.log with:
-export async function runAgent(userMessage) {
-    const messages = [
-        { role: "user", content: userMessage }
+export async function runAgent(messages) {
+    //Day 22 implementation to store chat history
+
+    const MAX_HISTORY = 10;
+
+    // Always keep system message + last MAX_HISTORY messages
+    const trimmedMessages = [
+        messages[0], // system message
+        ...messages.slice(1).slice(-MAX_HISTORY)
     ];
 
-    let response = await groq.chat.completions.create({ model, tools, messages });
+    let response = await groq.chat.completions.create({
+        model,
+        tools,
+        messages: trimmedMessages, // use trimmed version for API call
+        tool_choice: "auto"
+    });
+
     let message = response.choices[0].message;
 
     // Safety counter — stops after 10 iterations no matter what
@@ -118,7 +130,7 @@ export async function runAgent(userMessage) {
             break; // ← exits the while loop
         }
 
-        messages.push(message);
+        trimmedMessages.push(message);
 
         for (const toolCall of message.tool_calls) {
             const toolName = toolCall.function.name;
@@ -127,7 +139,7 @@ export async function runAgent(userMessage) {
             const toolFunction = toolFunctions[toolName];
 
             if (!toolFunction) {
-                messages.push({
+                trimmedMessages.push({
                     role: "tool",
                     tool_call_id: toolCall.id,
                     content: `Tool "${toolName}" is not available.`
@@ -138,14 +150,14 @@ export async function runAgent(userMessage) {
             const toolResult = await toolFunction(toolArgs);
             console.log(`Tool result: ${toolResult}`);
 
-            messages.push({
+            trimmedMessages.push({
                 role: "tool",
                 tool_call_id: toolCall.id,
                 content: String(toolResult)
             });
         }
 
-        response = await groq.chat.completions.create({ model, tools, messages });
+        response = await groq.chat.completions.create({ model, tools, messages: trimmedMessages, tool_choice: "auto" });
         message = response.choices[0].message;
     }
 

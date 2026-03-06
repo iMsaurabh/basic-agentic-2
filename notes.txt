@@ -1,0 +1,2 @@
+Weather in Agra: clear sky, Temp: 26.64°C, Humidity: 22%
+Weather in London: moderate rain, Temp: 8.62°C, Humidity: 90%
