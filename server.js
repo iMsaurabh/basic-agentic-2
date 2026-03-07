@@ -6,11 +6,25 @@ import { runAgent } from "./agent.js";
 import { body, validationResult } from "express-validator";
 import rateLimit from "express-rate-limit";
 
+import morgan from "morgan";
+import logger from "./logger.js";
+
+import { loadSessions, saveSessions } from "./sessionStore.js";
+
 const app = express();
 
 // Middleware — parses incoming JSON request bodies
 // Without this, req.body would be undefined
 app.use(express.json());
+
+// morgan logs every HTTP request automatically
+// "combined" is a standard Apache log format
+// stream tells morgan to use winston instead of console.log
+app.use(morgan("combined", {
+    stream: {
+        write: (message) => logger.info(message.trim())
+    }
+}));
 
 // Global limiter — applies to ALL routes
 // Prevents general abuse of your API
@@ -57,21 +71,27 @@ const validateChat = [
 // Reusable middleware that checks if validation passed
 // If not, sends 400 with list of errors
 function checkValidation(req, res, next) {
-    // validationResult collects all errors from validateChat rules
     const errors = validationResult(req);
 
     if (!errors.isEmpty()) {
-        // .array() converts errors to readable array
+        // Log validation errors with request context
+        logger.error("Validation failed", {
+            path: req.path,          // which endpoint was called
+            method: req.method,      // GET, POST etc
+            errors: errors.array(),  // the actual validation errors
+            ip: req.ip               // who sent the request
+        });
+
         return res.status(400).json({ errors: errors.array() });
     }
-
-    // No errors — pass to route handler
     next();
 }
 
 // In-memory session store — stores conversation history per session
 // Simple object where key is sessionId, value is messages array
-const sessions = {};
+// loads existing sessions from file on startup
+const sessions = loadSessions();
+logger.info("Sessions loaded", { count: Object.keys(sessions).length });
 
 // POST /chat endpoint
 // validateChat and checkValidation run before your route handler
@@ -91,7 +111,7 @@ app.post("/chat", chatLimiter, validateChat, checkValidation, async (req, res, n
         sessions[sessionId].push({ role: "user", content: message });
         const reply = await runAgent(sessions[sessionId]);
         sessions[sessionId].push({ role: "assistant", content: reply });
-
+        saveSessions(sessions); // ← persist to file
         res.status(200).json({ reply });
 
     } catch (error) {
@@ -102,18 +122,15 @@ app.post("/chat", chatLimiter, validateChat, checkValidation, async (req, res, n
 // DELETE /chat/:sessionId — clears a specific session
 // :sessionId is a URL parameter — accessible via req.params.sessionId
 app.delete("/chat/:sessionId", (req, res) => {
-    try {
-        const { sessionId } = req.params;
+    const { sessionId } = req.params;
 
-        if (!sessions[sessionId]) {
-            return res.status(404).json({ error: "Session not found" });
-        }
-
-        delete sessions[sessionId]; // removes key from object
-        res.status(200).json({ message: `Session ${sessionId} cleared` });
-    } catch (error) {
-        next(error);
+    if (!sessions[sessionId]) {
+        return res.status(404).json({ error: "Session not found" });
     }
+
+    delete sessions[sessionId];
+    saveSessions(sessions); // ← persist to file
+    res.status(200).json({ message: `Session ${sessionId} cleared` });
 });
 
 // GET /sessions — lists all active sessions
@@ -134,11 +151,14 @@ app.get("/sessions", (req, res) => {
 // Order matters in Express
 // Four parameters = Express treats this as error handler
 app.use((err, req, res, next) => {
-    console.error("Unhandled error:", err.message);
+    logger.error("Unhandled error", {
+        message: err.message,
+        stack: err.stack  // full error trace
+    });
     res.status(500).json({ error: "Internal server error" });
 });
 
 // Start server on port 3000
 app.listen(3000, () => {
-    console.log("Server running on http://localhost:3000");
+    logger.info("Server running on http://localhost:3000");
 });

@@ -4,6 +4,8 @@ import { calculator } from './tools/calculator.js';
 import { getWeather } from './tools/weather.js';
 import { saveNote, readNotes, deleteNotes } from './tools/notes.js';
 
+import logger from "./logger.js";
+
 //initialize Groq client
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 const model = "llama-3.3-70b-versatile";
@@ -127,7 +129,7 @@ export async function runAgent(messages) {
             // Increment and check limit
             iterations++;
             if (iterations > MAX_ITERATIONS) {
-                console.log("Max iterations reached, stopping loop.");
+                logger.info("Max iterations reached, stopping loop.");
                 break; // ← exits the while loop
             }
 
@@ -149,7 +151,7 @@ export async function runAgent(messages) {
                 }
 
                 const toolResult = await toolFunction(toolArgs);
-                console.log(`Tool result: ${toolResult}`);
+                logger.info(`Tool result: ${toolResult}`);
 
                 trimmedMessages.push({
                     role: "tool",
@@ -164,7 +166,7 @@ export async function runAgent(messages) {
 
         return message.content;
     } catch (error) {
-        console.error("Error in Agent:", error);
+        logger.error("Error in Agent:", { message: error.message, stack: error.stack });
         return "Sorry, something went wrong while processing your request.";
     }
 }
