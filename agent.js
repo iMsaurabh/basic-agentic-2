@@ -98,68 +98,73 @@ const toolFunctions = {
 
 // At the bottom of agent.js, replace your console.log with:
 export async function runAgent(messages) {
-    //Day 22 implementation to store chat history
+    try {
+        //Day 22 implementation to store chat history
 
-    const MAX_HISTORY = 10;
+        const MAX_HISTORY = 10;
 
-    // Always keep system message + last MAX_HISTORY messages
-    const trimmedMessages = [
-        messages[0], // system message
-        ...messages.slice(1).slice(-MAX_HISTORY)
-    ];
+        // Always keep system message + last MAX_HISTORY messages
+        const trimmedMessages = [
+            messages[0], // system message
+            ...messages.slice(1).slice(-MAX_HISTORY)
+        ];
 
-    let response = await groq.chat.completions.create({
-        model,
-        tools,
-        messages: trimmedMessages, // use trimmed version for API call
-        tool_choice: "auto"
-    });
+        let response = await groq.chat.completions.create({
+            model,
+            tools,
+            messages: trimmedMessages, // use trimmed version for API call
+            tool_choice: "auto"
+        });
 
-    let message = response.choices[0].message;
+        let message = response.choices[0].message;
 
-    // Safety counter — stops after 10 iterations no matter what
-    let iterations = 0;
-    const MAX_ITERATIONS = 5;
+        // Safety counter — stops after 10 iterations no matter what
+        let iterations = 0;
+        const MAX_ITERATIONS = 5;
 
-    while (message.tool_calls && message.tool_calls.length > 0) {
+        while (message.tool_calls && message.tool_calls.length > 0) {
 
-        // Increment and check limit
-        iterations++;
-        if (iterations > MAX_ITERATIONS) {
-            console.log("Max iterations reached, stopping loop.");
-            break; // ← exits the while loop
-        }
+            // Increment and check limit
+            iterations++;
+            if (iterations > MAX_ITERATIONS) {
+                console.log("Max iterations reached, stopping loop.");
+                break; // ← exits the while loop
+            }
 
-        trimmedMessages.push(message);
+            trimmedMessages.push(message);
 
-        for (const toolCall of message.tool_calls) {
-            const toolName = toolCall.function.name;
-            const toolArgs = JSON.parse(toolCall.function.arguments);
+            for (const toolCall of message.tool_calls) {
+                const toolName = toolCall.function.name;
+                const toolArgs = JSON.parse(toolCall.function.arguments);
 
-            const toolFunction = toolFunctions[toolName];
+                const toolFunction = toolFunctions[toolName];
 
-            if (!toolFunction) {
+                if (!toolFunction) {
+                    trimmedMessages.push({
+                        role: "tool",
+                        tool_call_id: toolCall.id,
+                        content: `Tool "${toolName}" is not available.`
+                    });
+                    continue;
+                }
+
+                const toolResult = await toolFunction(toolArgs);
+                console.log(`Tool result: ${toolResult}`);
+
                 trimmedMessages.push({
                     role: "tool",
                     tool_call_id: toolCall.id,
-                    content: `Tool "${toolName}" is not available.`
+                    content: String(toolResult)
                 });
-                continue;
             }
 
-            const toolResult = await toolFunction(toolArgs);
-            console.log(`Tool result: ${toolResult}`);
-
-            trimmedMessages.push({
-                role: "tool",
-                tool_call_id: toolCall.id,
-                content: String(toolResult)
-            });
+            response = await groq.chat.completions.create({ model, tools, messages: trimmedMessages, tool_choice: "auto" });
+            message = response.choices[0].message;
         }
 
-        response = await groq.chat.completions.create({ model, tools, messages: trimmedMessages, tool_choice: "auto" });
-        message = response.choices[0].message;
+        return message.content;
+    } catch (error) {
+        console.error("Error in Agent:", error);
+        return "Sorry, something went wrong while processing your request.";
     }
-
-    return message.content;
 }

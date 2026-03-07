@@ -1,4 +1,8 @@
 export function calculator({ expression }) {
-    const result = eval(expression);
-    return `${expression} = ${result}`;
+    try {
+        const result = eval(expression);
+        return `${expression} = ${result}`;
+    } catch (error) {
+        return `Error: Invalid expression "${expression}". ${error.message}`;
+    }
 }
